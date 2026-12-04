@@ -785,7 +785,7 @@ const ArticleDetail: React.FC = () => {
       finishPreparation();
     };
 
-    function refreshWidgetsSoon() {
+    const refreshWidgetsSoon = () => {
       if (cancelled || refreshFrame !== null) return;
       refreshFrame = window.requestAnimationFrame(() => {
         refreshFrame = null;
@@ -803,7 +803,7 @@ const ArticleDetail: React.FC = () => {
         prepareTwitterWidgetWidths(page);
         initializeTwitterWidgets(page);
       });
-    }
+    };
 
     observer = new MutationObserver(scheduleSync);
     observer.observe(page, {
