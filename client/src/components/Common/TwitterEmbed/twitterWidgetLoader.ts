@@ -209,13 +209,11 @@ export function initializeTwitterWidgets(scope?: HTMLElement): void {
   }
 
   if (widgetsLoadInFlight) {
-    // The same scope is already being rendered; queueing it again would only
-    // produce a redundant second widgets.load() call.
-    if (inFlightWidgetScope === target) {
-      return
-    }
-
     if (inFlightWidgetScope?.isConnected) {
+      // Queue one follow-up pass even for the same scope. React can add a new
+      // live-update tweet after the current widgets.load() scan has already
+      // passed that DOM node, so dropping same-scope calls can leave the new
+      // tweet unrendered.
       if (pendingWidgetScope !== target) {
         pendingWidgetScope = target
       }

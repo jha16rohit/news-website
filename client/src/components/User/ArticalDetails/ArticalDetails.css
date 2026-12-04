@@ -332,9 +332,10 @@
 }
 
 /* Allow Twitter/X widget iframes to use their dynamically calculated height.
-   The id/src selectors also cover the case where Twitter replaces the original
-   blockquote with a standalone iframe. */
+   The slot/id/src selectors also cover the case where Twitter replaces the
+   original blockquote with a standalone iframe. */
 .article-page-wrapper .article-body blockquote.twitter-tweet iframe,
+.article-page-wrapper .tweet-embed-slot iframe,
 .article-page-wrapper .article-body iframe[id^="twitter-widget-"],
 .article-page-wrapper .article-body iframe[src*="platform.twitter.com"] {
   max-width: 100% !important;
@@ -640,8 +641,11 @@
 }
 .article-page-wrapper .live-update-tweet a { color: #1a73e8; text-overflow: ellipsis; overflow: hidden; }
 
-/* Twitter/X embed blockquotes inside article body.
-   These must not inherit the normal article-quote styling. */
+/* Twitter/X embed slots.
+   The slot exists in the initial article/live markup, so the raw blockquote is
+   hidden before the browser's first paint rather than being hidden later by an
+   effect. Twitter may replace the blockquote inside this slot; the slot and its
+   loading/fallback UI remain in place. */
 .article-page-wrapper .article-body blockquote.twitter-tweet {
   margin: 24px 0;
   display: block;
@@ -658,119 +662,122 @@
   box-sizing: border-box;
 }
 
-/* Loading state for individual article-body tweets. */
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending {
+.article-page-wrapper .tweet-embed-slot {
   position: relative;
   display: block;
+  width: 100%;
+  max-width: 550px;
+  margin: 24px 0;
+  box-sizing: border-box;
+}
+
+/* The article-body div reset uses !important; keep the slot at the tweet width
+   instead of letting that reset turn it into a full-width block. */
+.article-page-wrapper .article-body .tweet-embed-slot {
+  width: 100% !important;
+  max-width: 550px !important;
+}
+
+.article-page-wrapper .tweet-embed-slot > blockquote.twitter-tweet {
+  margin: 0;
+  max-width: 100%;
+}
+
+.article-page-wrapper .tweet-embed-slot blockquote.twitter-tweet.tweet-embed-original-hidden {
+  display: none !important;
+}
+
+.article-page-wrapper .tweet-embed-slot.tweet-embed-pending {
   min-height: 180px;
-  padding: 0;
-  overflow: visible;
-  border: 0;
+  overflow: hidden;
   border-radius: 12px;
   background: #f8fafc;
   box-shadow: 0 0 0 1px #e2e8f0, 0 1px 2px rgba(15, 23, 42, 0.04);
-  /* Hide raw text nodes that are not elements (for example the “— Name”
-     attribution) until Twitter replaces the blockquote. */
-  color: transparent !important;
-  font-size: 0 !important;
 }
 
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending:not(.tweet-embed-fallback) > :not(iframe) {
+/* The raw blockquote is intentionally left completely untouched. The opaque
+   loading overlay is painted above it, so widgets.js still sees a normal,
+   measurable, visible embed container. */
+
+.article-page-wrapper .tweet-embed-slot > .tweet-embed-loading {
+  display: none;
+}
+
+.article-page-wrapper .tweet-embed-slot.tweet-embed-pending > .tweet-embed-loading {
   position: absolute;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending:not(.tweet-embed-fallback)::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  margin: -11px 0 0 -11px;
-  width: 22px;
-  height: 22px;
-  border: 2px solid #cbd5e1;
-  border-top-color: #e60000;
-  border-radius: 50%;
-  animation: tweet-embed-spin 0.8s linear infinite;
-}
-
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending:not(.tweet-embed-fallback)::after {
-  content: "Loading post from X…";
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  top: calc(50% + 16px);
-  color: #64748b;
-  font-size: 13px;
-  font-style: normal;
-  font-weight: 600;
-  line-height: 1.4;
-  text-align: center;
-}
-
-/* Placeholder preserved by the sentinel range if Twitter removes the original
-   blockquote without inserting a rendered widget. */
-.article-page-wrapper .article-body .tweet-embed-detached-placeholder {
+  inset: 0;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  width: 100% !important;
-  max-width: 550px !important;
-  min-height: 180px;
-  margin: 24px 0;
+  gap: 12px;
   padding: 20px;
-  overflow: hidden;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
+  border-radius: inherit;
   background: #f8fafc;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   color: #64748b;
   font-size: 13px;
   font-style: normal;
   font-weight: 600;
   line-height: 1.4;
   text-align: center;
+  cursor: default;
+  pointer-events: auto;
   box-sizing: border-box;
 }
 
-.article-page-wrapper .article-body .tweet-embed-detached-placeholder::before {
-  content: "";
-  width: 22px;
-  height: 22px;
+.article-page-wrapper .tweet-embed-slot .tweet-embed-spinner {
+  width: 22px !important;
+  height: 22px !important;
+  max-width: 22px !important;
+  flex: 0 0 22px;
   border: 2px solid #cbd5e1;
   border-top-color: #e60000;
   border-radius: 50%;
+  box-sizing: border-box;
   animation: tweet-embed-spin 0.8s linear infinite;
 }
 
-/* Accessible fallback when the original blockquote is retained but fails. */
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback {
-  display: block;
-  min-height: 0;
-  padding: 16px 18px;
-  border: 1px solid #e2e8f0;
+.article-page-wrapper .tweet-embed-slot > .tweet-embed-fallback {
+  display: none;
+}
+
+.article-page-wrapper .tweet-embed-slot.tweet-embed-failed {
+  min-height: 72px;
+  overflow: hidden;
   border-radius: 12px;
   background: #f8fafc;
 }
 
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor {
-  display: inline-flex;
+/* Keep the original blockquote in layout even while the fallback is shown.
+   If Twitter renders it after a retry or a very slow load, the observer can
+   drop the fallback and the real widget is immediately usable. */
+.article-page-wrapper .tweet-embed-slot.tweet-embed-failed > .tweet-embed-loading {
+  display: none !important;
+}
+
+.article-page-wrapper .tweet-embed-slot.tweet-embed-failed > .tweet-embed-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
   align-items: center;
+  justify-content: center;
   gap: 9px;
+  padding: 14px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: inherit;
+  background: #f8fafc;
   color: #0f172a !important;
-  font-size: 0 !important;
+  font-size: 14px;
   font-style: normal;
   font-weight: 700;
   line-height: 1.4;
   text-decoration: none !important;
-  visibility: visible;
+  box-sizing: border-box;
 }
 
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor::before,
-.article-page-wrapper .article-body .tweet-embed-fallback-link::before {
+.article-page-wrapper .tweet-embed-slot.tweet-embed-failed > .tweet-embed-fallback::before {
   content: "X";
   display: inline-flex;
   align-items: center;
@@ -786,45 +793,8 @@
   line-height: 1;
 }
 
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor::after {
-  content: "View post on X";
-  color: #0f172a;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor:hover::after {
-  text-decoration: underline;
-}
-
-/* Fallback used only when Twitter removes the original blockquote. */
-.article-page-wrapper .article-body .tweet-embed-fallback-link {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  max-width: 550px;
-  margin: 24px 0;
-  padding: 16px 18px;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  background: #f8fafc;
-  color: #0f172a !important;
-  font-size: 14px;
-  font-style: normal;
-  font-weight: 700;
-  line-height: 1.4;
-  text-decoration: none !important;
-  box-sizing: border-box;
-}
-
-.article-page-wrapper .article-body .tweet-embed-fallback-link:hover {
-  border-color: #cbd5e1;
-  background: #f1f5f9;
-}
-
-.article-page-wrapper .article-body .tweet-embed-sentinel {
-  display: none !important;
+.article-page-wrapper .tweet-embed-slot.tweet-embed-failed > .tweet-embed-fallback:hover {
+  text-decoration: underline !important;
 }
 
 @keyframes tweet-embed-spin {
@@ -832,28 +802,18 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending::before,
-  .article-page-wrapper .article-body .tweet-embed-detached-placeholder::before {
+  .article-page-wrapper .tweet-embed-slot .tweet-embed-spinner {
     animation: none;
   }
 }
 
 @media (max-width: 640px) {
-  .article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending {
+  .article-page-wrapper .tweet-embed-slot.tweet-embed-pending {
     min-height: 150px;
   }
 
-  .article-page-wrapper .article-body .tweet-embed-detached-placeholder {
-    min-height: 150px;
-    padding: 16px;
-  }
-
-  .article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback {
-    padding: 14px 16px;
-  }
-
-  .article-page-wrapper .article-body .tweet-embed-fallback-link {
-    padding: 14px 16px;
+  .article-page-wrapper .tweet-embed-slot.tweet-embed-failed > .tweet-embed-fallback {
+    padding: 12px 14px;
   }
 }
 
@@ -1668,7 +1628,8 @@
   }
 
   /* Keep the iframe height calculated by Twitter's widget script. */
-  .article-page-wrapper .article-body iframe {
+  .article-page-wrapper .article-body iframe,
+  .article-page-wrapper .tweet-embed-slot iframe {
     max-width: 100%;
   }
 
