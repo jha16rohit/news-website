@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Calendar, Clock, User, Share2, Facebook,
@@ -32,6 +32,7 @@ import NotFound404 from "../Errors/NotFound404";
 import {
   loadTwitterWidgetScript,
   initializeTwitterWidgets,
+  prepareTwitterWidgetWidths,
 } from "../../../components/Common/TwitterEmbed/twitterWidgetLoader";
 import Preloader from "../../Admin/Preloader/Preloder";
 import { formatLiveTime } from "../../../utils/timezone";
@@ -105,8 +106,22 @@ interface ArticleData {
   language?: string;
 }
 
+type TwitterEmbedState = "pending" | "rendered" | "failed";
+
+interface TwitterEmbedTrack {
+  blockquote: HTMLElement;
+  startSentinel: HTMLElement;
+  endSentinel: HTMLElement;
+  url: string;
+  state: TwitterEmbedState;
+  placeholderElement: HTMLDivElement | null;
+  fallbackElement: HTMLAnchorElement | null;
+}
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 const BASE = getApiBaseUrl();
+const TWITTER_PRELOADER_TIMEOUT_MS = 1500;
+const TWITTER_EMBED_FALLBACK_TIMEOUT_MS = 8000;
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 function formatDate(iso?: string): string {
@@ -200,7 +215,66 @@ function normalizeArticle(raw: any): ArticleData {
   };
 }
 
+function containsTwitterEmbed(html: string): boolean {
+  if (!html || !html.includes("twitter-tweet")) return false;
 
+  try {
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    return !!parsed.querySelector("blockquote.twitter-tweet");
+  } catch {
+    return false;
+  }
+}
+
+function isRenderedTwitterBlockquote(blockquote: HTMLElement): boolean {
+  return (
+    blockquote.classList.contains("twitter-tweet-rendered") ||
+    !!blockquote.querySelector("iframe")
+  );
+}
+
+function findTweetPermalink(blockquote: HTMLElement): HTMLAnchorElement | null {
+  const anchors = Array.from(
+    blockquote.querySelectorAll<HTMLAnchorElement>("a[href]"),
+  );
+
+  // The date/permalink is the final link in the standard blockquote markup.
+  // Prefer the last status URL so links inside the tweet text are not mistaken
+  // for the post itself.
+  for (let index = anchors.length - 1; index >= 0; index -= 1) {
+    if (/\/status(?:es)?\/\d+/i.test(anchors[index].href)) {
+      return anchors[index];
+    }
+  }
+
+  return anchors[anchors.length - 1] ?? null;
+}
+
+function findRenderedWidgetNear(sentinel: HTMLElement): HTMLElement | null {
+  let node = sentinel.nextElementSibling;
+
+  // A second sentinel marks the end of this tweet's original DOM range. If
+  // Twitter replaces the blockquote, the iframe/wrapper still appears between
+  // the two sentinels, so replacement is detected without crossing into the
+  // next tweet.
+  while (node && !node.classList.contains("tweet-embed-sentinel")) {
+    if (node instanceof HTMLIFrameElement) return node;
+
+    if (node.classList.contains("twitter-tweet")) {
+      const blockquote = node as HTMLElement;
+      if (isRenderedTwitterBlockquote(blockquote)) {
+        return blockquote.querySelector<HTMLIFrameElement>("iframe") ?? blockquote;
+      }
+    }
+
+    const iframe = node.querySelector<HTMLIFrameElement>("iframe");
+    if (iframe) return iframe;
+
+    node = node.nextElementSibling;
+  }
+
+  return null;
+}
 
 // ─── Poll Component ───────────────────────────────────────────────────────────
 interface PollProps {
@@ -267,6 +341,7 @@ const ArticleDetail: React.FC = () => {
   const [article,    setArticle]    = useState<ArticleData | null>(null);
   const [loading,    setLoading]    = useState(true);
   const [error,      setError]      = useState<string | null>(null);
+  const [twitterPreparing, setTwitterPreparing] = useState(false);
 
   // ── Sidebar ──────────────────────────────────────────────────────────────
   const [recentNews,  setRecentNews]  = useState<any[]>([]);
@@ -317,6 +392,9 @@ const ArticleDetail: React.FC = () => {
   const replyInputRef      = useRef<HTMLDivElement>(null);
   const liveRef            = useRef<HTMLDivElement>(null);
   const liveCountRef       = useRef(0);
+  const articleBodyRef     = useRef<HTMLDivElement>(null);
+  const articleApiCompletedAtRef = useRef<number | null>(null);
+  const twitterScriptPromiseRef = useRef<Promise<void> | null>(null);
   // Tracks which articleId we have already fired trackPageView for.
   // Prevents a double-fire when currentUser state settles after article loads.
   const pageViewTrackedRef = useRef<string | null>(null);
@@ -368,7 +446,9 @@ const ArticleDetail: React.FC = () => {
 
   // ── Analytics Tracking (Page Views & Read Time) ──────────────────────────
   useEffect(() => {
-    if (!article?.id) return;
+    // Do not count the API/Twitter preparation overlay as reading time, and do
+    // not register the page view until the article is actually revealed.
+    if (!article?.id || loading || twitterPreparing) return;
 
     // Fire exactly once per article visit. The ref guard blocks re-runs when
     // currentUser state settles after the article loads, which would otherwise
@@ -461,39 +541,346 @@ const ArticleDetail: React.FC = () => {
     };
   // currentUser intentionally omitted — the ref guard handles one-shot guarantee.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [article?.id]);
-  // ── Twitter widget script loading ─────────────────────────────────────────
-  // Load the widgets script once (singleton). Ready state is managed internally
-  // by the loader module. Once ready, initialize any existing Twitter blockquotes
-  // inside the current article body so tweets render automatically.
-  useEffect(() => {
-    loadTwitterWidgetScript()
-      .then(() => {
-        const articleBody = document.querySelector(".article-page-wrapper .article-body");
-        if (articleBody) {
-          initializeTwitterWidgets(articleBody as HTMLElement);
-        }
-      })
-      .catch(() => {
-        // Script failed to load — blockquotes remain as plain links.
-      });
-  }, []);
+  }, [article?.id, loading, twitterPreparing]);
+  // ── Twitter widget preparation, placeholders, and render observation ──────
+  // The article is mounted behind the preloader while this runs. Observers are
+  // installed before widgets.load() so tweets rendered by the script's initial
+  // auto-scan are detected as well.
+  useLayoutEffect(() => {
+    if (!article) return;
 
-  // ── Twitter widgets initialization ──────────────────────────────────────────
-  // Called when article content changes (including SPA navigation). Discovers
-  // all <blockquote class="twitter-tweet"> elements inside .article-body and
-  // converts them to embed cards via twttr.widgets.load(). Scoped to the
-  // current article body to avoid affecting Live Updates or other sections.
-  useEffect(() => {
-    const articleBody = document.querySelector(".article-page-wrapper .article-body");
-    if (articleBody) {
-      initializeTwitterWidgets(articleBody as HTMLElement);
+    const articleBody = articleBodyRef.current;
+    if (!articleBody) {
+      setTwitterPreparing(false);
+      return;
     }
+
+    const blockquotes = Array.from(
+      articleBody.querySelectorAll<HTMLElement>("blockquote.twitter-tweet"),
+    );
+
+    // Completed widgets must never be hidden by pending-state styling.
+    const pendingBlockquotes = blockquotes.filter(
+      (blockquote) => !isRenderedTwitterBlockquote(blockquote),
+    );
+
+    if (pendingBlockquotes.length === 0) {
+      setTwitterPreparing(false);
+      return;
+    }
+
+    let cancelled = false;
+    let observer: MutationObserver | null = null;
+    let preparationTimer: number | null = null;
+    let fallbackTimer: number | null = null;
+    let syncFrame: number | null = null;
+
+    const tracks: TwitterEmbedTrack[] = pendingBlockquotes.map((blockquote) => {
+      const anchor = findTweetPermalink(blockquote);
+      const url = anchor?.href ?? anchor?.getAttribute("href") ?? "";
+      const startSentinel = document.createElement("span");
+      startSentinel.className = "tweet-embed-sentinel";
+      startSentinel.hidden = true;
+      startSentinel.dataset.tweetUrl = url;
+      startSentinel.dataset.tweetBoundary = "start";
+
+      const endSentinel = document.createElement("span");
+      endSentinel.className = "tweet-embed-sentinel";
+      endSentinel.hidden = true;
+      endSentinel.dataset.tweetBoundary = "end";
+
+      const parent = blockquote.parentElement;
+      parent?.insertBefore(startSentinel, blockquote);
+      parent?.insertBefore(endSentinel, blockquote.nextSibling);
+
+      blockquote.classList.add("tweet-embed-pending");
+      blockquote.setAttribute("aria-busy", "true");
+      blockquote.setAttribute("aria-label", "Loading post from X");
+
+      return {
+        blockquote,
+        startSentinel,
+        endSentinel,
+        url,
+        state: "pending",
+        placeholderElement: null,
+        fallbackElement: null,
+      };
+    });
+
+    const clearFallbackAnchor = (blockquote: HTMLElement) => {
+      const anchor = blockquote.querySelector<HTMLAnchorElement>(
+        ".tweet-embed-fallback-anchor",
+      );
+      if (anchor) {
+        anchor.classList.remove("tweet-embed-fallback-anchor");
+        if (anchor.getAttribute("aria-label") === "View post on X") {
+          anchor.removeAttribute("aria-label");
+        }
+      }
+    };
+
+    const ensureDetachedPlaceholder = (track: TwitterEmbedTrack) => {
+      if (
+        track.placeholderElement?.isConnected ||
+        track.blockquote.isConnected ||
+        !track.startSentinel.isConnected ||
+        findRenderedWidgetNear(track.startSentinel)
+      ) {
+        return;
+      }
+
+      track.placeholderElement = null;
+
+      const placeholder = document.createElement("div");
+      placeholder.className = "tweet-embed-detached-placeholder";
+      placeholder.textContent = "Loading post from X…";
+      track.startSentinel.insertAdjacentElement("afterend", placeholder);
+      track.placeholderElement = placeholder;
+    };
+
+    const markRendered = (track: TwitterEmbedTrack) => {
+      if (track.state === "rendered") return;
+
+      track.state = "rendered";
+      track.blockquote.classList.remove("tweet-embed-pending", "tweet-embed-fallback");
+      track.blockquote.removeAttribute("aria-busy");
+      if (track.blockquote.getAttribute("aria-label") === "Loading post from X") {
+        track.blockquote.removeAttribute("aria-label");
+      }
+      clearFallbackAnchor(track.blockquote);
+      track.placeholderElement?.remove();
+      track.placeholderElement = null;
+      track.startSentinel.remove();
+      track.endSentinel.remove();
+      track.fallbackElement?.remove();
+      track.fallbackElement = null;
+    };
+
+    const markFailed = (track: TwitterEmbedTrack) => {
+      if (track.state === "rendered" || track.state === "failed") return;
+
+      track.state = "failed";
+      track.blockquote.classList.remove("tweet-embed-pending");
+      track.blockquote.removeAttribute("aria-busy");
+      if (track.blockquote.getAttribute("aria-label") === "Loading post from X") {
+        track.blockquote.removeAttribute("aria-label");
+      }
+      track.placeholderElement?.remove();
+      track.placeholderElement = null;
+
+      if (track.blockquote.isConnected) {
+        track.blockquote.classList.add("tweet-embed-fallback");
+
+        const existingAnchor = findTweetPermalink(track.blockquote);
+        if (existingAnchor) {
+          existingAnchor.classList.add("tweet-embed-fallback-anchor");
+          existingAnchor.setAttribute("aria-label", "View post on X");
+          return;
+        }
+
+        if (track.url) {
+          const fallbackAnchor = document.createElement("a");
+          fallbackAnchor.className = "tweet-embed-fallback-anchor";
+          fallbackAnchor.href = track.url;
+          fallbackAnchor.target = "_blank";
+          fallbackAnchor.rel = "noopener noreferrer";
+          fallbackAnchor.setAttribute("aria-label", "View post on X");
+          track.blockquote.appendChild(fallbackAnchor);
+          track.fallbackElement = fallbackAnchor;
+        }
+        return;
+      }
+
+      // Twitter may replace a blockquote rather than retaining it. The hidden
+      // sentinel range preserves the original position for a detached fallback.
+      if (track.fallbackElement || !track.startSentinel.isConnected) return;
+
+      const fallback = document.createElement("a");
+      fallback.className = "tweet-embed-fallback-link";
+      fallback.textContent = "View post on X";
+      fallback.href = track.url || "#";
+      fallback.target = "_blank";
+      fallback.rel = "noopener noreferrer";
+      track.startSentinel.insertAdjacentElement("afterend", fallback);
+      track.fallbackElement = fallback;
+    };
+
+    const finishPreparation = () => {
+      if (cancelled) return;
+      if (preparationTimer !== null) {
+        window.clearTimeout(preparationTimer);
+        preparationTimer = null;
+      }
+      setTwitterPreparing(false);
+    };
+
+    const allRendered = () => tracks.every((track) => track.state === "rendered");
+
+    const sync = () => {
+      if (cancelled) return;
+
+      tracks.forEach((track) => {
+        if (track.state === "rendered") return;
+
+        if (track.blockquote.isConnected) {
+          // If Twitter briefly removed and reinserted the blockquote, drop the
+          // detached placeholder so the original slot is not duplicated.
+          track.placeholderElement?.remove();
+          track.placeholderElement = null;
+
+          if (isRenderedTwitterBlockquote(track.blockquote)) {
+            markRendered(track);
+          }
+          return;
+        }
+
+        if (findRenderedWidgetNear(track.startSentinel)) {
+          markRendered(track);
+        } else if (track.state === "pending") {
+          ensureDetachedPlaceholder(track);
+        }
+      });
+
+      if (allRendered()) {
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        finishPreparation();
+        observer?.disconnect();
+        observer = null;
+      }
+    };
+
+    const finishFallbackWindow = () => {
+      if (cancelled) return;
+
+      // Catch a render that landed between observer frames before declaring a
+      // timeout failure.
+      sync();
+
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      tracks.forEach((track) => {
+        if (track.state === "pending") markFailed(track);
+      });
+      finishPreparation();
+    };
+
+    const finishPreparationTimer = () => {
+      if (cancelled) return;
+
+      // Pick up a render that completed after the last observer frame but
+      // before this timeout, then reveal the article.
+      sync();
+      finishPreparation();
+    };
+
+    const scheduleSync = () => {
+      if (cancelled || syncFrame !== null) return;
+      syncFrame = window.requestAnimationFrame(() => {
+        syncFrame = null;
+        sync();
+      });
+    };
+
+    observer = new MutationObserver(scheduleSync);
+    observer.observe(articleBody, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "style"],
+    });
+
+    // Catch tweets already rendered by a previous script load or auto-scan.
+    sync();
+
+    if (allRendered()) {
+      observer?.disconnect();
+      observer = null;
+    } else {
+      const apiCompletedAt = articleApiCompletedAtRef.current ?? Date.now();
+      const elapsed = Date.now() - apiCompletedAt;
+
+      preparationTimer = window.setTimeout(
+        finishPreparationTimer,
+        Math.max(0, TWITTER_PRELOADER_TIMEOUT_MS - elapsed),
+      );
+
+      fallbackTimer = window.setTimeout(
+        finishFallbackWindow,
+        Math.max(0, TWITTER_EMBED_FALLBACK_TIMEOUT_MS - elapsed),
+      );
+
+      const scriptPromise = twitterScriptPromiseRef.current;
+      let loadPromise: Promise<void>;
+
+      if (scriptPromise) {
+        prepareTwitterWidgetWidths(articleBody);
+        loadPromise = scriptPromise;
+      } else {
+        loadPromise = loadTwitterWidgetScript(articleBody);
+      }
+
+      loadPromise
+        .then(() => {
+          if (cancelled) return;
+
+          prepareTwitterWidgetWidths(articleBody);
+          sync();
+
+          if (tracks.some((track) => track.state !== "rendered")) {
+            initializeTwitterWidgets(articleBody);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+
+          tracks.forEach((track) => {
+            if (track.state === "pending") markFailed(track);
+          });
+          if (fallbackTimer !== null) {
+            window.clearTimeout(fallbackTimer);
+            fallbackTimer = null;
+          }
+          finishPreparation();
+          observer?.disconnect();
+          observer = null;
+        });
+    }
+
+    return () => {
+      cancelled = true;
+
+      if (preparationTimer !== null) window.clearTimeout(preparationTimer);
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      if (syncFrame !== null) window.cancelAnimationFrame(syncFrame);
+      observer?.disconnect();
+
+      tracks.forEach((track) => {
+        track.blockquote.classList.remove("tweet-embed-pending", "tweet-embed-fallback");
+        track.blockquote.removeAttribute("aria-busy");
+        if (track.blockquote.getAttribute("aria-label") === "Loading post from X") {
+          track.blockquote.removeAttribute("aria-label");
+        }
+        clearFallbackAnchor(track.blockquote);
+        track.placeholderElement?.remove();
+        track.startSentinel.remove();
+        track.endSentinel.remove();
+        track.fallbackElement?.remove();
+      });
+    };
   }, [article]);
 
   // ── Fetch article ────────────────────────────────────────────────────────
   useEffect(() => {
     if (!articleId) {
+      setArticle(null);
+      setLiveUpdates([]);
+      setTwitterPreparing(false);
       setLoading(false);
       return;
     }
@@ -503,12 +890,40 @@ const ArticleDetail: React.FC = () => {
 
     setLoading(true);
     setError(null);
+    setArticle(null);
+    setLiveUpdates([]);
+    setTwitterPreparing(false);
+    articleApiCompletedAtRef.current = null;
+    twitterScriptPromiseRef.current = null;
 
     fetch(`${BASE}/news/${articleId}`, { signal: controller.signal })
       .then((r) => { if (!r.ok) throw new Error("not found"); return r.json(); })
       .then((raw) => {
         if (!isCurrentRequest) return;
         const normalized = normalizeArticle(raw);
+        const hasBodyTweets = containsTwitterEmbed(normalized.content);
+        const hasLiveTweets = normalized.liveUpdates.some(
+          (update) => Boolean(update.tweetUrl),
+        );
+        const shouldLoadTwitter =
+          hasBodyTweets || hasLiveTweets || normalized.isLive;
+
+        articleApiCompletedAtRef.current = Date.now();
+        setTwitterPreparing(hasBodyTweets);
+
+        // Start the singleton script as soon as the API identifies a tweet.
+        // The article DOM is mounted in the same React batch and measured in a
+        // layout effect before Twitter's asynchronous auto-scan can run.
+        if (shouldLoadTwitter) {
+          const scriptPromise = loadTwitterWidgetScript(undefined, false);
+          twitterScriptPromiseRef.current = scriptPromise;
+          // The article gate attaches the real fallback handler; this prevents
+          // an unhandled rejection for live-only pages that do not mount it.
+          void scriptPromise.catch(() => {
+            // Failure is handled by the article-level fallback or ignored.
+          });
+        }
+
         setArticle(normalized);
         setLiveUpdates(normalized.liveUpdates);
         liveCountRef.current = normalized.liveUpdates.length;
@@ -516,6 +931,7 @@ const ArticleDetail: React.FC = () => {
       .catch((err) => {
         if (!isCurrentRequest) return;
         if (err.name === "AbortError") return;
+        setTwitterPreparing(false);
         setError("Article not found or unavailable.");
       })
       .finally(() => {
@@ -1005,15 +1421,17 @@ setAds(adResponse);
   };
 
   // ── Loading / Error ───────────────────────────────────────────────────────
-  if (loading) {
-    return (
+  if (!article) {
+    return loading ? (
       <div>
         <Preloader />
       </div>
+    ) : (
+      <NotFound404 />
     );
   }
 
-  if (error || !article) {
+  if (error) {
     return <NotFound404 />;
   }
 
@@ -1021,10 +1439,16 @@ const totalComments = comments.length + comments.reduce((acc, c) => acc + c.repl
 
   // Determine display category - use the most specific category (subcategory if exists, else parent)
   const displayCategory = article.category?.name || article.parentCategory?.name || "";
+  const showPreloader = loading || twitterPreparing;
 
   // ─── Render ───────────────────────────────────────────────────────────────
   return (
-    <div className="article-page-wrapper">
+    <>
+    <div
+      className="article-page-wrapper"
+      inert={showPreloader || undefined}
+      aria-hidden={showPreloader || undefined}
+    >
       {/* ── BREAKING BANNER ── */}
       {article.isBreaking && (
         <div className="breaking-banner">
@@ -1118,7 +1542,11 @@ const totalComments = comments.length + comments.reduce((acc, c) => acc + c.repl
           )}
 
           {/* ── ARTICLE BODY ── */}
-          <div className="article-body" dangerouslySetInnerHTML={{ __html: article.content }} />
+          <div
+            className="article-body"
+            ref={articleBodyRef}
+            dangerouslySetInnerHTML={{ __html: article.content }}
+          />
 
           <div style={{ margin: "50px 0" }}>
   <Advertisement
@@ -1598,6 +2026,8 @@ const totalComments = comments.length + comments.reduce((acc, c) => acc + c.repl
         </aside>
       </div>
     </div>
+    {showPreloader && <Preloader />}
+    </>
   );
 };
 

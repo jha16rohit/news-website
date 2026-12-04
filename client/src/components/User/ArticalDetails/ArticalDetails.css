@@ -309,7 +309,14 @@
 
 /* Strips out hidden inline styles (like white-space AND fixed widths)
    often caused by copying/pasting from MS Word into the admin text editor */
-.article-page-wrapper .article-body p, .article-page-wrapper .article-body span, .article-page-wrapper .article-body div, .article-page-wrapper .article-body h1, .article-page-wrapper .article-body h2, .article-page-wrapper .article-body h3, .article-page-wrapper .article-body h4, .article-page-wrapper .article-body h5, .article-page-wrapper .article-body h6 {
+.article-page-wrapper .article-body p:where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body :is(span, div):where(:not(.twitter-tweet)):where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body h1:where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body h2:where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body h3:where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body h4:where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body h5:where(:not(.twitter-tweet *)),
+.article-page-wrapper .article-body h6:where(:not(.twitter-tweet *)) {
   white-space: normal !important;
   word-wrap: break-word !important;
   max-width: 100% !important;
@@ -324,8 +331,12 @@
   box-sizing: border-box !important;
 }
 
-/* Allow Twitter/X widget iframes to use their dynamically calculated height */
-.article-page-wrapper .article-body blockquote.twitter-tweet iframe {
+/* Allow Twitter/X widget iframes to use their dynamically calculated height.
+   The id/src selectors also cover the case where Twitter replaces the original
+   blockquote with a standalone iframe. */
+.article-page-wrapper .article-body blockquote.twitter-tweet iframe,
+.article-page-wrapper .article-body iframe[id^="twitter-widget-"],
+.article-page-wrapper .article-body iframe[src*="platform.twitter.com"] {
   max-width: 100% !important;
   box-sizing: border-box !important;
 }
@@ -629,11 +640,221 @@
 }
 .article-page-wrapper .live-update-tweet a { color: #1a73e8; text-overflow: ellipsis; overflow: hidden; }
 
-/* Twitter/X embed blockquotes inside article body */
+/* Twitter/X embed blockquotes inside article body.
+   These must not inherit the normal article-quote styling. */
 .article-page-wrapper .article-body blockquote.twitter-tweet {
   margin: 24px 0;
   display: block;
-  max-width: 100%;
+  width: 100%;
+  max-width: 550px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-style: normal;
+  line-height: inherit;
+  box-sizing: border-box;
+}
+
+/* Loading state for individual article-body tweets. */
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending {
+  position: relative;
+  display: block;
+  min-height: 180px;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 12px;
+  background: #f8fafc;
+  box-shadow: 0 0 0 1px #e2e8f0, 0 1px 2px rgba(15, 23, 42, 0.04);
+  /* Hide raw text nodes that are not elements (for example the “— Name”
+     attribution) until Twitter replaces the blockquote. */
+  color: transparent !important;
+  font-size: 0 !important;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending:not(.tweet-embed-fallback) > :not(iframe) {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending:not(.tweet-embed-fallback)::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -11px 0 0 -11px;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #cbd5e1;
+  border-top-color: #e60000;
+  border-radius: 50%;
+  animation: tweet-embed-spin 0.8s linear infinite;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending:not(.tweet-embed-fallback)::after {
+  content: "Loading post from X…";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: calc(50% + 16px);
+  color: #64748b;
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* Placeholder preserved by the sentinel range if Twitter removes the original
+   blockquote without inserting a rendered widget. */
+.article-page-wrapper .article-body .tweet-embed-detached-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100% !important;
+  max-width: 550px !important;
+  min-height: 180px;
+  margin: 24px 0;
+  padding: 20px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: #64748b;
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.article-page-wrapper .article-body .tweet-embed-detached-placeholder::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  border: 2px solid #cbd5e1;
+  border-top-color: #e60000;
+  border-radius: 50%;
+  animation: tweet-embed-spin 0.8s linear infinite;
+}
+
+/* Accessible fallback when the original blockquote is retained but fails. */
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback {
+  display: block;
+  min-height: 0;
+  padding: 16px 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: #0f172a !important;
+  font-size: 0 !important;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.4;
+  text-decoration: none !important;
+  visibility: visible;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor::before,
+.article-page-wrapper .article-body .tweet-embed-fallback-link::before {
+  content: "X";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor::after {
+  content: "View post on X";
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback .tweet-embed-fallback-anchor:hover::after {
+  text-decoration: underline;
+}
+
+/* Fallback used only when Twitter removes the original blockquote. */
+.article-page-wrapper .article-body .tweet-embed-fallback-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  max-width: 550px;
+  margin: 24px 0;
+  padding: 16px 18px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #0f172a !important;
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.4;
+  text-decoration: none !important;
+  box-sizing: border-box;
+}
+
+.article-page-wrapper .article-body .tweet-embed-fallback-link:hover {
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.article-page-wrapper .article-body .tweet-embed-sentinel {
+  display: none !important;
+}
+
+@keyframes tweet-embed-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending::before,
+  .article-page-wrapper .article-body .tweet-embed-detached-placeholder::before {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-pending {
+    min-height: 150px;
+  }
+
+  .article-page-wrapper .article-body .tweet-embed-detached-placeholder {
+    min-height: 150px;
+    padding: 16px;
+  }
+
+  .article-page-wrapper .article-body blockquote.twitter-tweet.tweet-embed-fallback {
+    padding: 14px 16px;
+  }
+
+  .article-page-wrapper .article-body .tweet-embed-fallback-link {
+    padding: 14px 16px;
+  }
 }
 
 .article-page-wrapper .live-update-source {
@@ -1440,9 +1661,15 @@
     word-wrap: break-word;
     overflow-wrap: break-word;
   }
-  .article-page-wrapper .article-body img, .article-page-wrapper .article-body iframe {
+  .article-page-wrapper .article-body img,
+  .article-page-wrapper .article-body video {
     max-width: 100%;
     height: auto;
+  }
+
+  /* Keep the iframe height calculated by Twitter's widget script. */
+  .article-page-wrapper .article-body iframe {
+    max-width: 100%;
   }
 
   .article-page-wrapper .article-body h1 { font-size: 26px; margin: 28px 0 12px; }

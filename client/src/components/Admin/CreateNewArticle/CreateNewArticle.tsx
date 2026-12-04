@@ -18,7 +18,7 @@ import {
   Quote, AlignLeft, AlignCenter, AlignRight, Link,
   Upload, Globe, Clock, Rocket, Zap, Radio,
   FileText, Tag, MapPin, User, Trash2, Search, X, CalendarClock,
-  Plus, TrendingUp,
+  Plus, TrendingUp, Twitter,
 } from "lucide-react";
 import { FullPageContentPreloader } from "../Preloader/FullPageContentPreloader";
 
@@ -403,6 +403,307 @@ useEffect(() => {
   );
 };
 
+function validateTwitterUrl(value: string): { valid: boolean; url?: string; error?: string } {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { valid: false, error: "Please enter a Twitter/X post URL." };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: "Invalid URL format." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { valid: false, error: "Only http:// or https:// URLs are allowed." };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname !== "x.com" && hostname !== "twitter.com" && hostname !== "www.x.com" && hostname !== "www.twitter.com") {
+    return { valid: false, error: "Only x.com or twitter.com URLs are allowed." };
+  }
+  const path = parsed.pathname;
+  const statusMatch = path.match(/^\/[a-zA-Z0-9_]+\/status\/\d+/);
+  if (!statusMatch) {
+    return { valid: false, error: "URL must be a Twitter/X post (e.g., https://x.com/user/status/1234567890)." };
+  }
+  return { valid: true, url: parsed.toString() };
+}
+
+type TwitterInsertResult =
+  | { success: true }
+  | { success: false; error: string };
+
+const TWITTER_BLOCK_TAGS = new Set([
+  "p", "div", "li", "blockquote", "td", "th", "figure", "figcaption",
+  "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol",
+]);
+
+function isRangeInsideEditor(range: Range, editor: HTMLElement): boolean {
+  const container = range.commonAncestorContainer;
+  return container === editor || editor.contains(container);
+}
+
+function findNearestTwitterBlock(node: Node, editor: HTMLElement): HTMLElement | null {
+  let current: Node | null = node.nodeType === Node.TEXT_NODE ? node.parentNode : node;
+
+  while (current && current !== editor) {
+    if (current.nodeType === Node.ELEMENT_NODE) {
+      const element = current as HTMLElement;
+      if (TWITTER_BLOCK_TAGS.has(element.tagName.toLowerCase())) {
+        return element;
+      }
+    }
+    current = current.parentNode;
+  }
+
+  return null;
+}
+
+function setCaretAfter(node: Node): void {
+  const sel = window.getSelection();
+  if (!sel) return;
+
+  const range = document.createRange();
+  range.setStartAfter(node);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function insertBlockquoteAtRange(range: Range, blockquote: HTMLElement): void {
+  range.insertNode(blockquote);
+  setCaretAfter(blockquote);
+}
+
+function insertBlockquoteInsideBlock(block: HTMLElement, range: Range, blockquote: HTMLElement): void {
+  const afterRange = document.createRange();
+  afterRange.selectNodeContents(block);
+  afterRange.setStart(range.startContainer, range.startOffset);
+  const afterFragment = afterRange.extractContents();
+
+  // The remaining children are exactly the content before the caret.
+  // Insert the tweet after them, then restore the content that followed.
+  const insertionRange = document.createRange();
+  insertionRange.selectNodeContents(block);
+  insertionRange.collapse(false);
+  insertionRange.insertNode(blockquote);
+
+  if (afterFragment.hasChildNodes()) {
+    blockquote.parentNode?.insertBefore(afterFragment, blockquote.nextSibling);
+  }
+
+  setCaretAfter(blockquote);
+}
+
+function splitBlockAndInsert(block: HTMLElement, range: Range, blockquote: HTMLElement): void {
+  const parent = block.parentNode;
+  if (!parent) {
+    throw new Error("The selected article block has no parent.");
+  }
+
+  const afterRange = document.createRange();
+  afterRange.selectNodeContents(block);
+  afterRange.setStart(range.startContainer, range.startOffset);
+  const afterFragment = afterRange.extractContents();
+
+  const afterBlock = block.cloneNode(false) as HTMLElement;
+  afterBlock.removeAttribute("id");
+  afterBlock.appendChild(afterFragment);
+
+  if (block.hasChildNodes()) {
+    parent.insertBefore(blockquote, block.nextSibling);
+  } else {
+    parent.insertBefore(blockquote, block);
+    block.remove();
+  }
+
+  if (afterBlock.hasChildNodes()) {
+    parent.insertBefore(afterBlock, blockquote.nextSibling);
+  }
+
+  setCaretAfter(blockquote);
+}
+
+function insertTwitterBlockquote(
+  editorRef: React.RefObject<HTMLDivElement | null>,
+  url: string,
+  savedRange: Range | null,
+): TwitterInsertResult {
+  const el = editorRef.current;
+  if (!el) {
+    return { success: false, error: "The article editor is not available. Please try again." };
+  }
+
+  if (!savedRange || !isRangeInsideEditor(savedRange, el)) {
+    return {
+      success: false,
+      error: "No valid cursor position was found. Close this dialog, place the cursor inside the article editor, then reopen the Twitter/X dialog.",
+    };
+  }
+
+  el.focus();
+
+  const blockquote = document.createElement("blockquote");
+  blockquote.className = "twitter-tweet";
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.textContent = url;
+  anchor.rel = "noopener noreferrer";
+  anchor.target = "_blank";
+  blockquote.appendChild(anchor);
+
+  const sel = window.getSelection();
+  if (!sel) {
+    return {
+      success: false,
+      error: "The editor selection is unavailable. Please click inside the article editor and try again.",
+    };
+  }
+
+  // Restore a clone so retrying the modal does not mutate the saved range.
+  const range = savedRange.cloneRange();
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  if (sel.rangeCount === 0) {
+    return {
+      success: false,
+      error: "The editor selection is unavailable. Please click inside the article editor and try again.",
+    };
+  }
+
+  const block = findNearestTwitterBlock(range.startContainer, el);
+
+  if (!block) {
+    const container = range.startContainer;
+    const isEditorRoot = container === el;
+    const isDirectText = container.nodeType === Node.TEXT_NODE && container.parentNode === el;
+
+    if (!isEditorRoot && !isDirectText) {
+      return {
+        success: false,
+        error: "Place the cursor inside a paragraph or article block. Close this dialog and try again from the editor.",
+      };
+    }
+
+    insertBlockquoteAtRange(range, blockquote);
+    return { success: true };
+  }
+
+  const tag = block.tagName.toLowerCase();
+
+  if (tag === "ul" || tag === "ol") {
+    return {
+      success: false,
+      error: "Place the cursor inside a paragraph or list item. Close this dialog and try again from the editor.",
+    };
+  }
+
+  // Never nest a new tweet inside an existing rendered tweet.
+  if (tag === "blockquote" && block.classList.contains("twitter-tweet")) {
+    const parent = block.parentNode;
+    if (!parent) {
+      return { success: false, error: "Could not insert the tweet at the cursor. Please try again." };
+    }
+    parent.insertBefore(blockquote, block.nextSibling);
+    setCaretAfter(blockquote);
+    return { success: true };
+  }
+
+  // Paragraphs, headings and normal quotes cannot legally contain a blockquote.
+  // Split them into before/after blocks and place the tweet between the halves.
+  if (tag === "p" || tag === "blockquote" || /^h[1-6]$/.test(tag)) {
+    splitBlockAndInsert(block, range, blockquote);
+    return { success: true };
+  }
+
+  // These containers can legally contain a blockquote. Keep the wrapper intact
+  // and place the tweet inside it at the caret, rather than after the wrapper.
+  if (["div", "li", "td", "th", "figure", "figcaption"].includes(tag)) {
+    insertBlockquoteInsideBlock(block, range, blockquote);
+    return { success: true };
+  }
+
+  return {
+    success: false,
+    error: "Place the cursor inside a paragraph or article block. Close this dialog and try again from the editor.",
+  };
+}
+
+interface TwitterModalProps {
+  savedRange: Range | null;
+  editorRef:  React.RefObject<HTMLDivElement | null>;
+  onClose:    () => void;
+  onInserted: () => void;
+}
+const TwitterModal: React.FC<TwitterModalProps> = ({ savedRange, editorRef, onClose, onInserted }) => {
+  const [url, setUrl] = useState("");
+  const [urlError, setUrlError] = useState("");
+  const [insertError, setInsertError] = useState("");
+
+  const handleInsert = () => {
+    const result = validateTwitterUrl(url);
+    if (!result.valid) {
+      setUrlError(result.error!);
+      setInsertError("");
+      return;
+    }
+
+    setUrlError("");
+    setInsertError("");
+
+    try {
+      const inserted = insertTwitterBlockquote(editorRef, result.url!, savedRange);
+      if (!inserted.success) {
+        setInsertError(inserted.error);
+        return;
+      }
+
+      onInserted();
+      onClose();
+    } catch {
+      setInsertError("Could not insert the tweet at the cursor. Close this dialog, click inside the article editor, and try again.");
+    }
+  };
+
+  return (
+    <div className="cna-modal-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="cna-modal cna-modal--topic" role="dialog" aria-modal="true">
+        <div className="cna-modal-header">
+          <div className="cna-modal-title-wrap">
+            <div className="cna-modal-icon cna-modal-icon--topic"><Twitter size={20} /></div>
+            <div>
+              <h2 className="cna-modal-title">Insert Twitter/X Post</h2>
+              <p className="cna-modal-subtitle">Paste a Twitter/X post URL to embed it in the article.</p>
+            </div>
+          </div>
+          <button className="cna-modal-close" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="cna-modal-body cna-modal-body--topic">
+          <div className="cna-topic-manual">
+            <input className="cna-input cna-slug-input" placeholder="https://x.com/user/status/1234567890"
+              value={url}
+              onChange={e => { setUrl(e.target.value); setUrlError(""); setInsertError(""); }}
+              onKeyDown={e => e.key === "Enter" && handleInsert()}
+              autoFocus />
+            {urlError && <p className="cna-topic-empty" style={{ color: "#e60000", marginTop: 8 }}>{urlError}</p>}
+            {insertError && <p className="cna-topic-empty" style={{ color: "#e60000", marginTop: 8 }}>{insertError}</p>}
+            <button className="cna-btn cna-btn-primary"
+              style={{ marginTop: 12, width: "100%", justifyContent: "center" }}
+              onClick={handleInsert}
+              disabled={!url.trim() || !!urlError}>
+              <Twitter size={14} /> Insert
+            </button>
+          </div>
+        </div>
+        <div className="cna-modal-footer">
+          <button className="cna-btn cna-btn-outline" onClick={onClose}>Cancel</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function applyRichFormat(action: string, editorRef: React.RefObject<HTMLDivElement | null>) {
   const el = editorRef.current; if (!el) return;
   el.focus();
@@ -435,6 +736,7 @@ const TOOLBAR_ITEMS = [
   { action: "alignCenter", icon: <AlignCenter size={16} />, title: "Align Center"  },
   { action: "alignRight",  icon: <AlignRight size={16} />,  title: "Align Right"   },
   { action: "link",        icon: <Link size={16} />,        title: "Topic Link"    },
+  { action: "twitter",     icon: <Twitter size={16} />,     title: "Twitter/X Embed" },
 ];
 
 interface RichEditorProps {
@@ -1205,6 +1507,7 @@ const CreateNewArticle: React.FC = () => {
   const [focusKeywords,  setFocusKeywords]    = useState("");
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [showTopicModal,    setShowTopicModal]    = useState(false);
+  const [showTwitterModal,  setShowTwitterModal]  = useState(false);
   const [showDeleteModal,   setShowDeleteModal]   = useState(false);
   const [deleteMode,        setDeleteMode]        = useState<"instant" | "interval">("interval");
   const [savedRange,        setSavedRange]        = useState<Range | null>(null);
@@ -1516,6 +1819,7 @@ useEffect(() => {
   const handleToolbarClick = (e: React.MouseEvent, action: string) => {
     e.preventDefault();
     if (action === "link") { setSavedRange(saveSelection()); setShowTopicModal(true); return; }
+    if (action === "twitter") { setSavedRange(saveSelection()); setShowTwitterModal(true); return; }
     applyRichFormat(action, editorRef);
   };
 
@@ -1884,6 +2188,7 @@ if (loadingArticle) {
       )}
       {showScheduleModal && <ScheduleModal onClose={() => setShowScheduleModal(false)} onConfirm={handleScheduleConfirm}  isSubmitting={isSubmitting} />}
       {showTopicModal    && <TopicLinkModal savedRange={savedRange} editorRef={editorRef} onClose={() => setShowTopicModal(false)} initialProfiles={topicProfiles} />}
+      {showTwitterModal  && <TwitterModal savedRange={savedRange} editorRef={editorRef} onClose={() => setShowTwitterModal(false)} onInserted={() => setContent(editorRef.current?.innerHTML ?? "")} />}
       {showDeleteModal && (
         <div className="cna-modal-overlay" onClick={e => { if (e.target === e.currentTarget) setShowDeleteModal(false); }}>
           <div className="cna-modal" role="dialog" aria-modal="true" style={{ maxWidth: 420 }}>
