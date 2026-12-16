@@ -24,7 +24,6 @@ LocalNewz is a full-stack news publishing platform that combines a public news p
 - [Available Scripts](#available-scripts)
 - [Background Jobs](#background-jobs)
 - [Deployment](#deployment)
-- [Contributors](#contributors)
 - [Acknowledgements](#acknowledgements)
 - [License](#license)
 
@@ -301,12 +300,6 @@ Configure the Vercel project with:
 - Root directory: `client`
 - Build command: `npm run build`
 - Output directory: `dist`
-
-## Contributors
-
-- **Rohit Jha** — project author and maintainer (Copyright holder per [LICENSE](LICENSE))
-
-Contributions are welcome through issues and pull requests. See the repository commit history for all contributors.
 
 ## Acknowledgements
 
