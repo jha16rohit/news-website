@@ -21,7 +21,6 @@ LocalNewz is a full-stack news publishing platform that combines a public news p
 - [Application Workflow](#application-workflow)
 - [API Overview](#api-overview)
 - [Getting Started](#getting-started)
-- [Environment Variables](#environment-variables)
 - [Available Scripts](#available-scripts)
 - [Background Jobs](#background-jobs)
 - [Deployment](#deployment)
@@ -80,7 +79,7 @@ The platform also supports Hindi (Devanagari) headlines with transliterated URL 
 | --- | --- |
 | Frontend | React 19, TypeScript, Vite 7, React Router 7, Context API, Recharts, Framer Motion, Lucide React, React Icons, react-hot-toast, Socket.IO Client |
 | Backend | Node.js, TypeScript, Express 5, Socket.IO, Mongoose 9 / MongoDB, `jsonwebtoken`, bcryptjs, `sanitize-html`, `slugify`, `node-cron` |
-| Media & Messaging | Cloudinary (via Multer memory uploads), Resend, `web-push` (VAPID) |
+| Media & Messaging | Cloudinary (via Multer memory uploads), Resend, `web-push` (Web Push) |
 | Auth & External APIs | Google Identity Services / `google-auth-library`, MSG91 (optional SMS OTP), Open-Meteo, OpenStreetMap Nominatim |
 | Tooling & Hosting | ESLint, Vite build, TypeScript compiler, Vercel serverless functions and edge middleware for client share previews |
 
@@ -93,7 +92,7 @@ LocalNewz is a decoupled client/server application:
 - **Authentication** — Two independent auth systems:
   - **Admin/Editor accounts** authenticate via email or User ID and password. Tokens are JWTs sent as `Authorization: Bearer` headers and kept in per-tab `sessionStorage`, so Admin and Editor sessions remain independent per browser tab.
   - **Site readers** register/login with email and password or Google Sign-In. The backend issues a JWT (also set as an `httpOnly` `site_token` cookie) accepted either as a Bearer token or cookie on reader routes.
-- **Media and email** — Images are uploaded to Cloudinary through Multer middleware. Resend sends OTP, welcome/newsletter, contact and advertisement emails. Backend Web Push endpoints use VAPID credentials and a client service worker (`client/public/sw.js`).
+- **Media and email** — Images are uploaded to Cloudinary through Multer middleware. Resend sends OTP, welcome/newsletter, contact and advertisement emails. Backend Web Push endpoints store browser subscriptions and are paired with a client service worker (`client/public/sw.js`).
 - **Share previews** — The client includes Vercel serverless functions (`client/api/`) and edge middleware (`client/middleware.ts`). Social crawlers requesting `/news/:slug` are rewritten to `/api/article-og`, which proxies to the backend `/share/news/:slug` route. The backend returns article-specific Open Graph/Twitter HTML to crawlers and a `302` redirect to the frontend article for human visitors. `client/vercel.json` also rewrites `/share/news/:slug` to the share function and routes all other paths to the SPA `index.html`.
 - **Scheduling and real-time work** — The backend runs an in-process cron scheduler, a daily cleanup job, a notification scanner and Socket.IO rooms for admin notifications.
 
@@ -116,7 +115,6 @@ news-website/
 │   │   ├── app.ts           # Express app and route registration
 │   │   ├── scheduler.ts     # Scheduled publishing and ad expiry
 │   │   └── server.ts        # Server bootstrap, Socket.IO and daily cron
-│   ├── .env.example
 │   ├── package.json
 │   └── tsconfig.json
 ├── client/
@@ -139,7 +137,6 @@ news-website/
 │   ├── middleware.ts        # Vercel edge middleware for social crawlers
 │   ├── vercel.json          # SPA and share-route rewrites
 │   ├── vite.config.ts
-│   ├── .env.example
 │   └── package.json
 ├── LICENSE
 └── README.md
@@ -192,7 +189,7 @@ All API routes are mounted under `/api` by the Express app, except the share pre
 | Newsletter | `/api/newsletter` | Subscribe, unsubscribe and token redirect |
 | Live Events | `/api/live-events` | Public live events plus protected management |
 | Notifications | `/api/notifications`, `/api/user-notifications` | Admin notification center and reader notifications |
-| Push subscriptions | `/api/push` | VAPID public key and subscription storage endpoints |
+| Push subscriptions | `/api/push` | Web Push public key and subscription storage endpoints |
 | Contact | `/api/contact` | Contact settings/FAQs, reader messages, admin inbox and replies |
 | Footer settings | `/api/footer-settings` | Public footer content; protected updates and image management |
 | Share previews | `/share/news/:slug` | Open Graph HTML for crawlers or redirect for human visitors |
@@ -202,11 +199,11 @@ All API routes are mounted under `/api` by the Express app, except the share pre
 ### Prerequisites
 
 - Node.js and npm (no Node version is pinned in the repository)
-- A MongoDB database (the example configuration uses a MongoDB Atlas connection string)
+- A MongoDB database
 - A Cloudinary account for image uploads
-- A Resend account and API key for email delivery
-- A Google OAuth client ID for Google Sign-In (required only if Google Sign-In is used)
-- Optional: MSG91 credentials for SMS OTP (without them, SMS OTPs are logged in development)
+- A Resend account for email delivery
+- Optional: Google Sign-In setup for reader Google authentication
+- Optional: MSG91 account for SMS OTP delivery
 
 ### 1. Clone the repository
 
@@ -220,20 +217,10 @@ cd news-website
 ```bash
 cd backend
 npm install
-cp .env.example .env
-```
-
-On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp`.
-
-Open `backend/.env` and fill in the required values. At minimum, configure `MONGO_URI`, `JWT_SECRET`, `FRONTEND_URL`, `PUBLIC_FRONTEND_URL`, `PUBLIC_API_URL`, Resend credentials, Cloudinary credentials and `GOOGLE_CLIENT_ID` if using Google Sign-In.
-
-Start the development server:
-
-```bash
 npm run dev
 ```
 
-The backend listens on `http://localhost:5001` by default (controlled by `PORT`).
+The backend listens on `http://localhost:5001` by default.
 
 ### 3. Set up the frontend
 
@@ -242,22 +229,6 @@ In a new terminal:
 ```bash
 cd client
 npm install
-cp .env.example .env
-```
-
-Update `client/.env`. For local development, set:
-
-```dotenv
-VITE_API_URL=http://localhost:5001/api
-VITE_FRONTEND_URL=http://localhost:5173
-VITE_GOOGLE_CLIENT_ID=<your-google-client-id>
-```
-
-Make sure `backend/.env` has `FRONTEND_URL=http://localhost:5173` so CORS allows the Vite dev server.
-
-Start the frontend:
-
-```bash
 npm run dev
 ```
 
@@ -276,47 +247,6 @@ The repository does not include a seed script or an initial Admin bootstrap comm
 - Admin panel routes: `/admin` (protected)
 - Editor panel routes: `/editor` (protected)
 - The Admin login route is defined in `client/src/App.tsx`
-
-## Environment Variables
-
-Never commit `.env` files or real credentials. Only `.env.example` files are tracked; `.env` is ignored by Git.
-
-### Backend (`backend/.env`)
-
-| Variable | Required | Description |
-| --- | --- | --- |
-| `MONGO_URI` | Yes | MongoDB connection string |
-| `PORT` | No (default `5001`) | Port used by Express and Socket.IO |
-| `JWT_SECRET` | Yes | Secret for signing and verifying admin, editor and reader JWTs |
-| `FRONTEND_URL` | Yes | Allowed frontend origin(s) for CORS; comma-separated values work for CORS. Socket.IO also uses this value as its origin. |
-| `PUBLIC_FRONTEND_URL` | Yes for production | Public frontend base URL used in emails, unsubscribe links, share previews and canonical article URLs |
-| `PUBLIC_API_URL` | Yes for production | Public backend base URL used to build absolute links in share previews |
-| `BACKEND_URL` | No | Backend base URL; fallback for public API links and expected by the Vercel share proxy functions |
-| `NODE_ENV` | No | Set to `production` in production so the reader auth cookie is marked `Secure` |
-| `RESEND_API_KEY` | Yes | Resend API key used for OTP, newsletter, contact and advertisement emails |
-| `RESEND_TO_EMAIL` | Recommended | Admin recipient for contact/advertisement notifications; when set, email OTPs are delivered to this address |
-| `RESEND_FROM` | No | Verified sending address; falls back to Resend's onboarding sender |
-| `OTP_EXPIRE_MINUTES` | No (default `10`) | Validity period for password-reset OTPs |
-| `CLOUDINARY_CLOUD_NAME` | Yes | Cloudinary cloud name |
-| `CLOUDINARY_API_KEY` | Yes | Cloudinary API key |
-| `CLOUDINARY_API_SECRET` | Yes | Cloudinary API secret |
-| `GOOGLE_CLIENT_ID` | Yes for Google Sign-In | Client ID used to verify Google ID tokens from reader sign-in |
-| `VAPID_PUBLIC_KEY` | Optional | Web Push public key |
-| `VAPID_PRIVATE_KEY` | Optional | Web Push private key |
-| `VAPID_SUBJECT` | Optional | Web Push subject (for example, a `mailto:` address) |
-| `MSG91_AUTH_KEY` | Optional | MSG91 auth key for SMS OTP delivery |
-| `MSG91_TEMPLATE_ID` | Optional | MSG91 OTP template ID |
-
-### Frontend (`client/.env`)
-
-| Variable | Required | Description |
-| --- | --- | --- |
-| `VITE_API_URL` | Yes (production) | Backend API base URL including the `/api` suffix, e.g. `http://localhost:5001/api` locally or `https://<backend-host>/api` in production |
-| `VITE_FRONTEND_URL` | Yes (production) | Public frontend URL used to build article share links |
-| `VITE_GOOGLE_CLIENT_ID` | Yes for Google Sign-In | Google OAuth client ID used by the Google Identity Services script |
-| `VITE_SOCKET_URL` | Recommended (production) | Backend origin for Socket.IO admin notifications; defaults to `http://localhost:5001` when unset |
-
-The Vercel serverless functions in `client/api/` run server-side and read `BACKEND_URL` (or `PUBLIC_API_URL`). Configure that variable in the Vercel project settings rather than in `VITE_*` variables.
 
 ## Available Scripts
 
@@ -356,8 +286,7 @@ Because these jobs and Socket.IO run in-process, the backend should be deployed 
 
 - Deploy `backend/` to any Node.js host that supports long-running processes (for example a VPS, container, or PaaS). No backend hosting configuration file is included in the repository.
 - Build with `npm run build` and start with `npm start`.
-- Configure all required environment variables from `backend/.env.example`, as well as `NODE_ENV=production`, exact production `FRONTEND_URL`, `PUBLIC_FRONTEND_URL` and `PUBLIC_API_URL` values. Use the public domains without trailing slashes.
-- Ensure the MongoDB deployment is reachable from the host and that Cloudinary and Resend credentials are valid.
+- Ensure the MongoDB deployment is reachable from the host.
 
 ### Frontend (Vercel)
 
@@ -372,15 +301,6 @@ Configure the Vercel project with:
 - Root directory: `client`
 - Build command: `npm run build`
 - Output directory: `dist`
-- Environment variables: `VITE_API_URL`, `VITE_FRONTEND_URL`, `VITE_GOOGLE_CLIENT_ID`, `VITE_SOCKET_URL`, plus `BACKEND_URL` (or `PUBLIC_API_URL`) for the serverless functions
-
-### Configuration notes for share previews
-
-The share preview flow depends on consistent public URLs:
-
-- `PUBLIC_FRONTEND_URL` and `VITE_FRONTEND_URL` must point to the public frontend domain, not the backend domain.
-- `VITE_API_URL` must point to the backend `/api` base URL.
-- `BACKEND_URL` (in the Vercel environment) must point to the backend origin without a trailing slash.
 
 ## Contributors
 
